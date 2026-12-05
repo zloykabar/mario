@@ -1,9 +1,7 @@
 (function() {
 'use strict';
 
-// ========== Инициализация ==========
 const canvas = document.getElementById('gameCanvas');
-if (!canvas) { alert('Canvas не найден!'); return; }
 const ctx = canvas.getContext('2d');
 const W = canvas.width;
 const H = canvas.height;
@@ -13,19 +11,18 @@ const coinsEl = $('coins'), livesEl = $('lives'), timerEl = $('timer');
 const levelEl = $('level'), scoreEl = $('score');
 const overlay = $('overlay'), overlayTitle = $('overlay-title'), overlayText = $('overlay-text');
 
-// Проверка зависимостей
-if (!window.Sprites) { console.error('sprites.js не загружен!'); }
-if (!window.LEVELS) { console.error('levels.js не загружен!'); }
-
-const GRAVITY = 0.7;
-const JUMP = -13;
-const SPEED = 4.5;
+// === ФИЗИКА (усиленный прыжок) ===
+const GRAVITY = 0.55;
+const JUMP = -15.5;
+const JUMP_HOLD = -9;
+const SPEED = 5;
+const MAX_FALL = 16;
 
 const keys = {};
 let state = 'playing';
 let currentLevel = 0;
 let coins = 0, lives = 3, score = 0;
-let timeLeft = 300, timerAccum = 0;
+let timeLeft = 400, timerAccum = 0;
 let camera = 0;
 let level = null;
 let entities = [];
@@ -37,9 +34,9 @@ const player = {
     vx: 0, vy: 0, onGround: false,
     facing: 1, big: false, fire: false,
     starTime: 0, invuln: 0, crouching: false, fireCooldown: 0,
+    jumpHolding: false,
 };
 
-// ========== Управление ==========
 document.addEventListener('keydown', e => {
     const k = e.key.toLowerCase();
     keys[k] = true;
@@ -52,7 +49,6 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
 
-// ========== Утилиты ==========
 function overlap(a, b) {
     return a.x < b.x + b.w && a.x + a.w > b.x &&
            a.y < b.y + b.h && a.y + a.h > b.y;
@@ -63,7 +59,6 @@ function getSolids() {
     return [...level.ground, ...level.blocks, ...level.platforms, ...level.pipes];
 }
 
-// ========== Загрузка уровня ==========
 function loadLevel(index) {
     try {
         currentLevel = index;
@@ -96,7 +91,7 @@ function loadLevel(index) {
         level.coins = data.coins.map(c => ({ x: c.x, y: c.y, r: 12, taken: false }));
 
         player.x = 50; player.y = 400; player.vx = 0; player.vy = 0;
-        player.starTime = 0; player.invuln = 0;
+        player.starTime = 0; player.invuln = 0; player.jumpHolding = false;
         fireballs = [];
         particles = [];
         timeLeft = data.time;
@@ -104,17 +99,13 @@ function loadLevel(index) {
         camera = 0;
         state = 'playing';
 
-        if (index === 0) {
-            coins = 0; lives = 3; score = 0;
-        }
+        if (index === 0) { coins = 0; lives = 3; score = 0; }
 
         levelEl.textContent = data.name;
         overlay.classList.add('hidden');
         updateHUD();
-        console.log('✅ Уровень загружен:', data.name);
     } catch (err) {
-        console.error('❌ Ошибка загрузки уровня:', err);
-        alert('Ошибка загрузки уровня: ' + err.message);
+        console.error('Ошибка загрузки уровня:', err);
     }
 }
 
@@ -125,7 +116,6 @@ function updateHUD() {
     scoreEl.textContent = score;
 }
 
-// ========== Игрок ==========
 function updatePlayer() {
     if (state !== 'playing' || !level) return;
 
@@ -136,13 +126,20 @@ function updatePlayer() {
 
     player.crouching = player.big && (keys['arrowdown'] || keys['s']) && player.onGround;
 
-    if ((keys[' '] || keys['arrowup'] || keys['w']) && player.onGround) {
+    // Прыжок с переменной высотой
+    const jumpKey = keys[' '] || keys['arrowup'] || keys['w'];
+    if (jumpKey && player.onGround) {
         player.vy = JUMP;
         player.onGround = false;
+        player.jumpHolding = true;
+    }
+    if (!jumpKey) player.jumpHolding = false;
+    if (player.jumpHolding && player.vy < 0) {
+        player.vy += JUMP_HOLD * 0.06;
     }
 
     player.vy += GRAVITY;
-    if (player.vy > 18) player.vy = 18;
+    if (player.vy > MAX_FALL) player.vy = MAX_FALL;
 
     // X
     player.x += player.vx;
@@ -194,7 +191,7 @@ function hitBlock(b) {
         }
     } else if (b.type === 'question') {
         b.hit = true;
-        if (b.item) spawnItem(b);
+        if (b.item && b.item !== 'coin') spawnItem(b);
         else {
             coins++;
             score += 200;
@@ -217,7 +214,6 @@ function spawnParticles(x, y, n, color) {
     }
 }
 
-// ========== Враги ==========
 function updateEnemies() {
     if (!level) return;
     for (const e of entities) {
@@ -228,30 +224,22 @@ function updateEnemies() {
         else if (e.type.startsWith && e.type.startsWith('item_')) updateItem(e);
 
         if (e.alive && !e.type.startsWith('item_') && player.invuln <= 0 && overlap(player, e)) {
-            if (player.starTime > 0) {
-                e.alive = false;
-                score += 100;
-            } else if (player.vy > 0 && player.y + player.h - player.vy <= e.y + 10) {
-                stompEnemy(e);
-            } else {
-                hurtPlayer();
-            }
+            if (player.starTime > 0) { e.alive = false; score += 100; }
+            else if (player.vy > 0 && player.y + player.h - player.vy <= e.y + 10) stompEnemy(e);
+            else hurtPlayer();
         }
     }
 }
 
 function stompEnemy(e) {
     if (e.type === 'goomba') {
-        e.alive = false;
-        player.vy = JUMP * 0.6;
-        score += 100;
+        e.alive = false; player.vy = JUMP * 0.6; score += 100;
         spawnParticles(e.x + 16, e.y + 16, 6, '#8b4513');
     } else if (e.type === 'koopa') {
         if (e.state === 'walk') {
             e.state = 'shell'; e.type = 'shell';
             e.w = 28; e.h = 24; e.vx = 0;
-            player.vy = JUMP * 0.6;
-            score += 100;
+            player.vy = JUMP * 0.6; score += 100;
         } else {
             e.vx = player.facing * 8; e.state = 'moving';
             player.vy = JUMP * 0.4;
@@ -260,9 +248,7 @@ function stompEnemy(e) {
         if (e.state === 'moving') { e.vx = 0; e.state = 'shell'; }
         else { e.vx = player.facing * 8; e.state = 'moving'; }
         player.vy = JUMP * 0.4;
-    } else {
-        hurtPlayer();
-    }
+    } else hurtPlayer();
 }
 
 function updateWalker(e) {
@@ -330,10 +316,7 @@ function updateItem(e) {
             else if (e.vy < 0) { e.y = s.y + s.h; e.vy = 0; }
         }
     }
-    if (overlap(player, e)) {
-        e.taken = true; e.alive = false;
-        collectItem(e);
-    }
+    if (overlap(player, e)) { e.taken = true; e.alive = false; collectItem(e); }
     if (e.y > H + 100) e.alive = false;
 }
 
@@ -352,7 +335,6 @@ function collectItem(e) {
     updateHUD();
 }
 
-// ========== Огонь ==========
 function shootFireball() {
     player.fireCooldown = 20;
     fireballs.push({
@@ -387,7 +369,6 @@ function updateFireballs() {
     fireballs = fireballs.filter(f => !f.dead);
 }
 
-// ========== Урон ==========
 function hurtPlayer() {
     if (player.invuln > 0 || player.starTime > 0) return;
     if (player.fire) { player.fire = false; player.invuln = 90; }
@@ -430,7 +411,6 @@ function winLevel() {
 
 function resetGame() { loadLevel(0); }
 
-// ========== Update ==========
 function update() {
     if (state !== 'playing' || !level) return;
     updatePlayer();
@@ -443,8 +423,9 @@ function update() {
             if (p.falling) { p.fallVy += 0.5; p.y += p.fallVy; }
         }
         if (p.type === 'spring' && player.vy > 0 && overlap(player, { x: p.x, y: p.y-6, w: p.w, h: 8 })) {
-            player.vy = JUMP * 1.8;
+            player.vy = JUMP * 2.2;
             player.onGround = false;
+            player.jumpHolding = false;
         }
     }
 
@@ -477,9 +458,7 @@ function update() {
     camera = Math.max(0, Math.min(camera, level.width - W));
 }
 
-// ========== Draw ==========
 function draw() {
-    // Фон
     if (level && level.theme === 'underground') {
         ctx.fillStyle = '#111';
     } else {
@@ -588,21 +567,17 @@ function drawCloud(x, y) {
     ctx.fill();
 }
 
-// ========== Цикл ==========
 function loop() {
     try {
         update();
         draw();
     } catch (err) {
-        console.error('❌ Ошибка в цикле:', err);
+        console.error('Ошибка в цикле:', err);
     }
     requestAnimationFrame(loop);
 }
 
-// ========== Старт ==========
-console.log('🎮 Mario game initializing...');
 loadLevel(0);
 loop();
-console.log('🎮 Mario game started!');
 
 })();
