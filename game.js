@@ -305,4 +305,460 @@ function stompEnemy(e) {
         } else if (e.state === 'shell') {
             // Пинаем панцирь
             e.vx = player.facing * 8;
-            e.state = 'moving
+            e.state = 'moving';
+            player.vy = JUMP * 0.4;
+        }
+    } else if (e.type === 'shell' && e.state === 'moving') {
+        e.vx = 0;
+        e.state = 'shell';
+        player.vy = JUMP * 0.4;
+    } else if (e.type === 'buzzy') {
+        // На Баззи нельзя прыгать - только ранить
+        hurtPlayer();
+    } else if (e.type === 'piranha') {
+        hurtPlayer();
+    }
+}
+
+function updateWalker(e) {
+    e.vy += GRAVITY;
+    if (e.vy > 15) e.vy = 15;
+
+    e.x += e.vx;
+    // Коллизии по X
+    for (const s of [...level.ground, ...level.blocks, ...level.platforms, ...level.pipes]) {
+        if (overlap(e, s)) {
+            if (e.vx > 0) e.x = s.x - e.w;
+            else e.x = s.x + s.w;
+            e.vx *= -1;
+        }
+    }
+
+    // Y
+    e.onGround = false;
+    e.y += e.vy;
+    for (const s of [...level.ground, ...level.blocks, ...level.platforms, ...level.pipes]) {
+        if (overlap(e, s)) {
+            if (e.vy > 0) {
+                e.y = s.y - e.h;
+                e.vy = 0;
+                e.onGround = true;
+            } else if (e.vy < 0) {
+                e.y = s.y + s.h;
+                e.vy = 0;
+            }
+        }
+    }
+
+    // Если панцирь движется и столкнулся с другим врагом — убиваем
+    if (e.type === 'shell' && e.state === 'moving') {
+        for (const other of entities) {
+            if (other === e || !other.alive) continue;
+            if (other.type.startsWith('item_')) continue;
+            if (overlap(e, other)) {
+                other.alive = false;
+                spawnParticles(other.x + 16, other.y + 16, 6, '#dc2626');
+                score += 100;
+            }
+        }
+    }
+
+    // Упал с края
+    if (e.y > H + 100) e.alive = false;
+}
+
+function updatePiranha(e) {
+    e.timer++;
+    const cx = e.pipeX !== undefined ? e.pipeX + 16 : e.x + 16;
+    const distToPlayer = Math.abs((player.x + player.w/2) - cx);
+    // Не выходит, если игрок близко
+    e.open = distToPlayer > 60 && (e.timer % 200) < 120;
+    if (distToPlayer > 60 && (e.timer % 200) < 120) {
+        e.y = Math.max(e.y - 0.5, (e.pipeX ? 416 - 48 : 400));
+    } else {
+        e.y = Math.min(e.y + 0.5, (e.pipeX ? 416 : 400) + 32);
+    }
+}
+
+function updateBuzzy(e) {
+    e.vy += GRAVITY * 0.3;
+    e.y += e.vy;
+    e.x += e.vx;
+
+    // Патруль — меняем направление у края платформы
+    const groundBelow = [...level.ground, ...level.blocks, ...level.platforms].some(s =>
+        player.x < s.x + s.w && player.x + player.w > s.x && e.y + e.h >= s.y - 5 && e.y + e.h <= s.y + 10
+    );
+    if (e.patrol) {
+        e.vx *= -1; // маятник над игроком
+    }
+    if (e.y > H + 100) e.alive = false;
+}
+
+function updateItem(e) {
+    if (e.taken) return;
+    e.vy += GRAVITY;
+    e.y += e.vy;
+    e.x += e.vx;
+    for (const s of [...level.ground, ...level.blocks, ...level.platforms]) {
+        if (overlap(e, s)) {
+            if (e.vy > 0) { e.y = s.y - e.h; e.vy = 0; }
+            else if (e.vy < 0) { e.y = s.y + s.h; e.vy = 0; }
+        }
+    }
+    if (overlap(player, e)) {
+        e.taken = true;
+        e.alive = false;
+        collectItem(e);
+    }
+    if (e.y > H + 100) e.alive = false;
+}
+
+function collectItem(e) {
+    if (e.type === 'item_mushroom') {
+        if (!player.big) { player.big = true; player.h = 56; player.y -= 16; }
+        score += 1000;
+    } else if (e.type === 'item_flower') {
+        player.fire = true;
+        if (!player.big) { player.big = true; player.h = 56; player.y -= 16; }
+        score += 1000;
+    } else if (e.type === 'item_star') {
+        player.starTime = 600;
+        score += 1000;
+    }
+    updateHUD();
+}
+
+// === Огонь ===
+function shootFireball() {
+    player.fireCooldown = 20;
+    fireballs.push({
+        x: player.x + player.w/2, y: player.y + player.h/2,
+        vx: player.facing * 8, vy: 0, r: 8, bounce: 0
+    });
+}
+
+function updateFireballs() {
+    for (const f of fireballs) {
+        f.vy += GRAVITY * 0.6;
+        f.x += f.vx;
+        f.y += f.vy;
+
+        // Отскок от земли
+        for (const s of [...level.ground, ...level.platforms, ...level.pipes]) {
+            if (overlap({x: f.x - f.r, y: f.y - f.r, w: f.r*2, h: f.r*2}, s)) {
+                if (f.vy > 0) { f.y = s.y - f.r; f.vy = -6; }
+                else { f.y = s.y + s.h + f.r; f.vy = 0; }
+            }
+        }
+
+        // Столкновение с врагами
+        for (const e of entities) {
+            if (!e.alive) continue;
+            if (e.type.startsWith('item_')) continue;
+            if (overlap({x: f.x - f.r, y: f.y - f.r, w: f.r*2, h: f.r*2}, e)) {
+                e.alive = false;
+                spawnParticles(e.x + 16, e.y + 16, 8, '#fb923c');
+                score += 200;
+                f.dead = true;
+            }
+        }
+
+        if (f.x < camera - 100 || f.x > camera + W + 100 || f.y > H) f.dead = true;
+    }
+    fireballs = fireballs.filter(f => !f.dead);
+}
+
+// === Урон игроку ===
+function hurtPlayer() {
+    if (player.invuln > 0 || player.starTime > 0) return;
+    if (player.fire) {
+        player.fire = false;
+        player.invuln = 90;
+    } else if (player.big) {
+        player.big = false;
+        player.h = 40;
+        player.y += 16;
+        player.invuln = 90;
+    } else {
+        loseLife();
+    }
+}
+
+function loseLife() {
+    lives--;
+    livesEl.textContent = lives;
+    state = 'dead';
+    overlayTitle.textContent = '💀';
+    overlayText.textContent = 'Нажмите R для продолжения';
+    overlay.classList.remove('hidden');
+    if (lives <= 0) {
+        state = 'gameover';
+        overlayTitle.textContent = '💀 Game Over';
+        overlayText.textContent = `Очки: ${score} · Нажмите R`;
+    }
+}
+
+function respawn() {
+    if (lives <= 0) { resetGame(); return; }
+    loadLevel(currentLevel);
+}
+
+function winLevel() {
+    state = 'win';
+    if (currentLevel < LEVELS.length - 1) {
+        overlayTitle.textContent = '🏁 Уровень пройден!';
+        overlayText.textContent = `Очки: ${score} · Нажмите R для следующего уровня`;
+        overlay.classList.remove('hidden');
+        setTimeout(() => {
+            if (state === 'win') loadLevel(currentLevel + 1);
+        }, 1500);
+    } else {
+        overlayTitle.textContent = '🏆 ПОБЕДА!';
+        overlayText.textContent = `Финальный счёт: ${score} · Нажмите R для рестарта`;
+        overlay.classList.remove('hidden');
+    }
+}
+
+function resetGame() {
+    loadLevel(0);
+}
+
+// === Обновление ===
+function update() {
+    if (state === 'playing') {
+        updatePlayer();
+        updateEnemies();
+        updateFireballs();
+
+        // Падающие платформы
+        for (const p of level.platforms) {
+            if (p.type === 'falling') {
+                if (player.onGround && overlap(player, { x: p.x, y: p.y - 2, w: p.w, h: 4 })) {
+                    p.falling = true;
+                }
+                if (p.falling) {
+                    p.fallVy += 0.5;
+                    p.y += p.fallVy;
+                }
+            }
+            // Пружина
+            if (p.type === 'spring' && player.vy > 0 && overlap(player, { x: p.x, y: p.y - 6, w: p.w, h: 8 })) {
+                player.vy = JUMP * 1.8;
+                player.onGround = false;
+            }
+        }
+
+        // Монеты
+        for (const c of level.coins) {
+            if (c.taken) continue;
+            if (Math.hypot((player.x + player.w/2) - c.x, (player.y + player.h/2) - c.y) < c.r + 18) {
+                c.taken = true;
+                coins++;
+                score += 50;
+                if (coins >= 100) { coins -= 100; lives++; }
+                updateHUD();
+            }
+        }
+
+        // Восстановление блоков
+        for (const b of level.blocks) {
+            if (b.bumpY < 0) b.bumpY = Math.min(0, b.bumpY + 1);
+        }
+
+        // Частицы
+        for (const p of particles) {
+            p.vy += 0.4;
+            p.x += p.vx;
+            p.y += p.vy;
+            p.life--;
+        }
+        particles = particles.filter(p => p.life > 0);
+
+        // Таймер
+        timerAccum += 1/60;
+        if (timerAccum >= 1) {
+            timerAccum = 0;
+            timeLeft--;
+            updateHUD();
+            if (timeLeft <= 0) {
+                timeLeft = 0;
+                loseLife();
+            }
+        }
+
+        // Камера
+        const targetCam = player.x - W/2 + player.w/2;
+        camera += (targetCam - camera) * 0.1;
+        camera = Math.max(0, Math.min(camera, level.width - W));
+    }
+}
+
+// === Отрисовка ===
+function draw() {
+    // Фон
+    if (level.theme === 'underground') {
+        ctx.fillStyle = '#111';
+    } else {
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, '#5c94fc');
+        grad.addColorStop(1, '#a8d8ff');
+        ctx.fillStyle = grad;
+    }
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.translate(-Math.floor(camera), 0);
+
+    // Облака/фон
+    if (level.theme === 'day') {
+        ctx.fillStyle = '#fff';
+        for (let i = 0; i < 5; i++) {
+            drawCloud(200 + i * 600 - (camera * 0.3) % 600, 80 + (i % 2) * 40);
+        }
+    }
+
+    // Земля
+    for (const g of level.ground) {
+        ctx.fillStyle = level.theme === 'underground' ? '#333' : '#8b4513';
+        ctx.fillRect(g.x, g.y, g.w, g.h);
+        ctx.fillStyle = level.theme === 'underground' ? '#555' : '#3cb043';
+        ctx.fillRect(g.x, g.y, g.w, 8);
+        ctx.fillStyle = 'rgba(0,0,0,.2)';
+        for (let i = 0; i < g.w; i += 32) {
+            ctx.fillRect(g.x + i, g.y + 8, 2, g.h - 8);
+        }
+    }
+
+    // Блоки
+    for (const b of level.blocks) {
+        if (b.hit && b.type === 'brick') continue;
+        const by = b.y + b.bumpY;
+        if (b.type === 'question' && !b.hit) {
+            ctx.fillStyle = '#fbbf24';
+            ctx.fillRect(b.x, by, b.w, b.h);
+            ctx.strokeStyle = '#92400e';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(b.x + 1, by + 1, b.w - 2, b.h - 2);
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 22px monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('?', b.x + b.w/2, by + b.h/2 + 1);
+        } else {
+            ctx.fillStyle = b.hit ? '#6b7280' : '#c2410c';
+            ctx.fillRect(b.x, by, b.w, b.h);
+            ctx.strokeStyle = '#7c2d12';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(b.x + 1, by + 1, b.w - 2, b.h - 2);
+            // Кирпичный узор
+            ctx.fillStyle = 'rgba(0,0,0,.2)';
+            ctx.fillRect(b.x + 2, by + 14, b.w - 4, 2);
+        }
+    }
+
+    // Платформы
+    for (const p of level.platforms) {
+        if (p.type === 'brick') {
+            ctx.fillStyle = '#c2410c';
+            ctx.fillRect(p.x, p.y, p.w, p.h);
+            ctx.strokeStyle = '#7c2d12';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(p.x, p.y, p.w, p.h);
+        } else if (p.type === 'falling') {
+            ctx.fillStyle = p.falling ? '#9ca3af' : '#eab308';
+            ctx.fillRect(p.x, p.y, p.w, p.h);
+            ctx.strokeStyle = '#78350f';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(p.x, p.y, p.w, p.h);
+            if (!p.falling) {
+                ctx.fillStyle = '#78350f';
+                ctx.font = '10px monospace';
+                ctx.textAlign = 'center';
+                ctx.fillText('⚠', p.x + p.w/2, p.y + p.h/2 + 3);
+            }
+        } else if (p.type === 'spring') {
+            // Пружина
+            ctx.fillStyle = '#dc2626';
+            ctx.fillRect(p.x + 4, p.y + p.h - 8, p.w - 8, 8);
+            ctx.fillStyle = '#999';
+            for (let i = 0; i < 3; i++) {
+                ctx.fillRect(p.x + 6, p.y + 4 + i * 7, p.w - 12, 3);
+            }
+            ctx.fillStyle = '#dc2626';
+            ctx.fillRect(p.x + 4, p.y, p.w - 8, 6);
+        }
+    }
+
+    // Трубы
+    for (const p of level.pipes) {
+        ctx.fillStyle = '#15803d';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = '#166534';
+        ctx.fillRect(p.x - 4, p.y, p.w + 8, 16);
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(p.x, p.y + 4, p.w, 4);
+        // Блик
+        ctx.fillStyle = 'rgba(255,255,255,.2)';
+        ctx.fillRect(p.x + 6, p.y + 16, 6, p.h - 16);
+    }
+
+    // Монеты
+    for (const c of level.coins) {
+        if (c.taken) continue;
+        Sprites.coin(ctx, c.x, c.y, c.r);
+    }
+
+    // Финиш
+    if (level.flag) Sprites.flag(ctx, level.flag.x, level.flag.y, level.flag.w, level.flag.h);
+
+    // Враги
+    for (const e of entities) {
+        if (!e.alive) continue;
+        if (e.type === 'goomba') Sprites.goomba(ctx, e.x, e.y, e.w, e.h);
+        else if (e.type === 'koopa') Sprites.koopa(ctx, e.x, e.y, e.w, e.h, e.vx > 0 ? 1 : -1);
+        else if (e.type === 'shell') Sprites.shell(ctx, e.x, e.y, e.w, e.h);
+        else if (e.type === 'piranha') Sprites.piranha(ctx, e.x, e.y, e.w, e.h, e.open);
+        else if (e.type === 'buzzy') Sprites.buzzy(ctx, e.x, e.y, e.w, e.h);
+        else if (e.type === 'item_mushroom') Sprites.mushroom(ctx, e.x, e.y, e.w, e.h);
+        else if (e.type === 'item_flower') Sprites.flower(ctx, e.x, e.y, e.w, e.h);
+        else if (e.type === 'item_star') Sprites.star(ctx, e.x, e.y, e.w, e.h);
+    }
+
+    // Огненные шары
+    for (const f of fireballs) Sprites.fireball(ctx, f.x, f.y, f.r);
+
+    // Частицы
+    for (const p of particles) {
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = p.life / 30;
+        ctx.fillRect(p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+    }
+    ctx.globalAlpha = 1;
+
+    // Игрок
+    if (player.invuln <= 0 || Math.floor(player.invuln / 4) % 2 === 0) {
+        Sprites.mario(ctx, player.x, player.y, player.w, player.h, player.facing,
+            !player.big, player.fire, player.starTime > 0);
+    }
+
+    ctx.restore();
+}
+
+function drawCloud(x, y) {
+    ctx.beginPath();
+    ctx.arc(x, y, 20, 0, Math.PI*2);
+    ctx.arc(x + 25, y, 25, 0, Math.PI*2);
+    ctx.arc(x + 50, y, 20, 0, Math.PI*2);
+    ctx.fill();
+}
+
+// === Главный цикл ===
+function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+
+loadLevel(0);
+loop();
