@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>🍄 Mario Browser</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -11,7 +12,7 @@
         <div id="hud">
             <span>🪙 <b id="coins">0</b></span>
             <span>❤️ <b id="lives">3</b></span>
-            <span>⏱ <b id="timer">300</b></span>
+            <span>⏱ <b id="timer">400</b></span>
             <span>🌍 <b id="level">1-1</b></span>
             <span>⭐ <b id="score">0</b></span>
         </div>
@@ -21,8 +22,6 @@
         </div>
     </div>
     <div id="controls-hint">← → / A D — движение · Space / ↑ — прыжок · X — огонь · R — рестарт</div>
-
-    <!-- ВАЖНО: строгий порядок подключения -->
     <script src="sprites.js"></script>
     <script src="levels.js"></script>
     <script src="game.js"></script>
